@@ -1,0 +1,472 @@
+package com.reborn.doctor
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import java.net.URLEncoder
+
+class MainActivity : Activity() {
+
+    private enum class Screen { LOGIN, HOME, RUNNING, RESULTS, HISTORY }
+
+    private val prefs by lazy { getSharedPreferences("doctor", Context.MODE_PRIVATE) }
+    private var screen = Screen.HOME
+    private var running = false
+    private var lastReport: Report? = null
+
+    // Colours
+    private val cBg = Color.parseColor("#0B0F1A")
+    private val cCard = Color.parseColor("#151B2B")
+    private val cCardFocus = Color.parseColor("#1F2940")
+    private val cText = Color.parseColor("#F3F4F6")
+    private val cMuted = Color.parseColor("#9CA3AF")
+    private val cGood = Color.parseColor("#22C55E")
+    private val cWarn = Color.parseColor("#F59E0B")
+    private val cBad = Color.parseColor("#EF4444")
+    private val cInfo = Color.parseColor("#60A5FA")
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (user().isBlank()) showLogin() else showHome()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when (screen) {
+            Screen.RESULTS, Screen.HISTORY -> showHome()
+            Screen.RUNNING -> Unit // let it finish
+            Screen.LOGIN -> if (user().isNotBlank()) showHome() else super.onBackPressed()
+            Screen.HOME -> super.onBackPressed()
+        }
+    }
+
+    private fun user() = prefs.getString("user", "") ?: ""
+    private fun pass() = prefs.getString("pass", "") ?: ""
+
+    // =============================================================== screens
+
+    private fun showLogin() {
+        screen = Screen.LOGIN
+        val col = page()
+        col.addView(brandHeader())
+        col.addView(text("Sign in with your ${Config.BRAND} username and password — the same ones you use in the ${Config.BRAND} app.", 18f, cMuted).apply {
+            setPadding(0, dp(8), 0, dp(24))
+        })
+        val u = input("Username", false).apply { setText(user()) }
+        val p = input("Password", true).apply { setText(pass()) }
+        col.addView(u)
+        col.addView(p)
+        val go = button("Save and continue", primary = true) {
+            val un = u.text.toString().trim()
+            val pw = p.text.toString().trim()
+            if (un.isEmpty() || pw.isEmpty()) {
+                toast("Please enter both your username and password")
+            } else {
+                prefs.edit().putString("user", un).putString("pass", pw).apply()
+                showHome()
+            }
+        }
+        p.setOnEditorActionListener { _, id, _ ->
+            if (id == EditorInfo.IME_ACTION_DONE) { go.performClick(); true } else false
+        }
+        col.addView(go)
+        u.requestFocus()
+    }
+
+    private fun showHome() {
+        screen = Screen.HOME
+        val col = page()
+        col.addView(brandHeader())
+        col.addView(text("Buffering? Channels not loading? Run a check-up and we'll find out why — and tell you how to fix it.", 20f, cMuted).apply {
+            setPadding(0, dp(8), 0, dp(28))
+        })
+        val run = button("▶  Run check-up", primary = true, big = true) { startCheck() }
+        col.addView(run)
+        col.addView(text("Takes about 40 seconds. Close the ${Config.BRAND} app on this device first for the most accurate result.", 15f, cMuted).apply {
+            setPadding(0, dp(10), 0, dp(24))
+        })
+
+        val hist = history()
+        if (hist.isNotEmpty()) {
+            val p = hist.first().split("|")
+            if (p.size >= 3) {
+                col.addView(text("Last check: ${p[0]} — ${p[2]}", 16f, levelColour(p[1])).apply { setPadding(0, 0, 0, dp(12)) })
+            }
+        }
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(button("Past results") { showHistory() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        row.addView(button("Change login") { showLogin() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
+        col.addView(row)
+        col.addView(text("Signed in as ${user()}", 14f, cMuted).apply { setPadding(0, dp(20), 0, 0) })
+        run.requestFocus()
+    }
+
+    private fun startCheck() {
+        if (running) return
+        if (Config.REBORN_SERVER.isBlank()) {
+            toast("This copy of ${Config.BRAND} Doctor was built without a server address. Please contact support.")
+            return
+        }
+        running = true
+        screen = Screen.RUNNING
+        val col = page()
+        col.addView(brandHeader())
+        col.addView(text("Running your check-up…", 26f, cText, bold = true).apply { setPadding(0, dp(24), 0, dp(16)) })
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            progressTintList = android.content.res.ColorStateList.valueOf(cGood)
+        }
+        col.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)))
+        val step = text("Starting", 18f, cMuted).apply { setPadding(0, dp(14), 0, 0) }
+        col.addView(step)
+        col.addView(text("Please don't press anything — this can take up to a minute.", 15f, cMuted).apply { setPadding(0, dp(30), 0, 0) })
+
+        val u = user()
+        val p = pass()
+        Thread {
+            val report = try {
+                Diagnostics(applicationContext, u, p) { label, pct ->
+                    runOnUiThread { step.text = label; bar.progress = pct }
+                }.run()
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                running = false
+                if (isFinishing) return@runOnUiThread
+                if (report == null) {
+                    toast("Something went wrong running the check. Please try again.")
+                    showHome()
+                } else {
+                    saveHistory(report.historyLine)
+                    lastReport = report
+                    showResults(report)
+                }
+            }
+        }.start()
+    }
+
+    private fun showResults(r: Report) {
+        screen = Screen.RESULTS
+        val col = page()
+
+        // Verdict banner
+        val vc = colourOf(r.verdict)
+        val banner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(20), dp(24), dp(20))
+            background = rounded(blend(vc, cBg, 0.18f), dp(16)).apply { setStroke(dp(2), vc) }
+        }
+        banner.addView(text(r.headline, 30f, vc, bold = true))
+        if (r.subline.isNotBlank()) banner.addView(text(r.subline, 18f, cText).apply { setPadding(0, dp(6), 0, 0) })
+        col.addView(banner, lp(bottom = 16))
+
+        // Action buttons
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val again = button("Run again", primary = true) { startCheck() }
+        actions.addView(again, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        actions.addView(button("Share report") { shareReport(r) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8); rightMargin = dp(8) })
+        actions.addView(button("Home") { showHome() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
+        col.addView(actions, lp(bottom = 20))
+
+        // Results
+        for (res in r.results) col.addView(resultCard(res), lp(bottom = 12))
+
+        // Support panel
+        col.addView(supportPanel(r), lp(top = 12, bottom = 24))
+        again.requestFocus()
+    }
+
+    private fun showHistory() {
+        screen = Screen.HISTORY
+        val col = page()
+        col.addView(text("Past results", 28f, cText, bold = true).apply { setPadding(0, 0, 0, dp(16)) })
+        val hist = history()
+        if (hist.isEmpty()) col.addView(text("No check-ups yet.", 18f, cMuted))
+        var first: View? = null
+        for (line in hist) {
+            val p = line.split("|")
+            if (p.size < 5) continue
+            val card = card()
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(dot(levelColour(p[1])))
+            val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0) }
+            t.addView(text(p[2], 19f, cText, bold = true))
+            t.addView(text("${p[0]}  ·  internet ${p[3]}  ·  server ${p[4]}", 15f, cMuted))
+            row.addView(t)
+            card.addView(row)
+            col.addView(card, lp(bottom = 10))
+            if (first == null) first = card
+        }
+        val back = button("Back") { showHome() }
+        col.addView(back, lp(top = 12))
+        (first ?: back).requestFocus()
+    }
+
+    // ============================================================ components
+
+    private fun resultCard(res: CheckResult): View {
+        val card = card()
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(dot(colourOf(res.level)))
+        head.addView(text(res.title, 19f, cText, bold = true).apply { setPadding(dp(12), 0, 0, 0) })
+        card.addView(head)
+        card.addView(text(res.summary, 17f, cText).apply { setPadding(dp(26), dp(6), 0, 0) })
+        res.advice?.let { card.addView(text(it, 16f, cMuted).apply { setPadding(dp(26), dp(6), 0, 0) }) }
+        if (res.fixes.isNotEmpty()) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(26), dp(10), 0, 0) }
+            for (f in res.fixes) {
+                row.addView(button(f.label, small = true) { doFix(f) }, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(10) })
+            }
+            card.addView(row)
+            // The card itself doesn't need focus when it has buttons
+            card.isFocusable = false
+        }
+        return card
+    }
+
+    private fun supportPanel(r: Report): View {
+        val panel = card()
+        panel.addView(text("Still having problems?", 21f, cText, bold = true))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(12), 0, 0) }
+        val qrText = if (Config.SUPPORT_WHATSAPP.isNotBlank())
+            "https://wa.me/${Config.SUPPORT_WHATSAPP}?text=${URLEncoder.encode(r.supportText, "UTF-8")}"
+        else r.supportText
+        val qr = makeQr(qrText, dp(190))
+        if (qr != null) {
+            row.addView(ImageView(this).apply {
+                setImageBitmap(qr)
+                setBackgroundColor(Color.WHITE)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            }, LinearLayout.LayoutParams(dp(206), dp(206)))
+        }
+        val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, 0, 0) }
+        t.addView(text(
+            if (Config.SUPPORT_WHATSAPP.isNotBlank()) "Scan this with your phone camera — it opens WhatsApp with your full report ready to send to ${Config.BRAND} support."
+            else "Scan this with your phone camera to copy your full report, then send it to ${Config.BRAND} support.",
+            17f, cText))
+        t.addView(text("Or just quote this code:", 16f, cMuted).apply { setPadding(0, dp(12), 0, 0) })
+        t.addView(text(r.code, 34f, cGood, bold = true).apply { typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD); letterSpacing = 0.15f })
+        row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        panel.addView(row)
+        panel.addView(text("Report details", 16f, cMuted, bold = true).apply { setPadding(0, dp(16), 0, dp(4)) })
+        panel.addView(text(r.supportText, 13f, cMuted).apply { typeface = Typeface.MONOSPACE })
+        return panel
+    }
+
+    private fun brandHeader(): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        row.addView(ImageView(this).apply { setImageResource(R.drawable.ic_launcher_fg) }, LinearLayout.LayoutParams(dp(64), dp(64)))
+        val t = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8), 0, 0, 0) }
+        t.addView(text("${Config.BRAND} Doctor", 32f, cText, bold = true))
+        t.addView(text("Your free streaming check-up", 15f, cGood))
+        row.addView(t)
+        return row
+    }
+
+    // =============================================================== actions
+
+    private fun doFix(f: Fix) {
+        val intent = when (f) {
+            Fix.WIFI_SETTINGS -> Intent(Settings.ACTION_WIFI_SETTINGS)
+            Fix.NETWORK_SETTINGS -> Intent(Settings.ACTION_WIRELESS_SETTINGS)
+            Fix.STORAGE_SETTINGS -> Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+            Fix.APP_LIST -> Intent(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS)
+            Fix.REBORN_APP -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${Config.REBORN_APP_PACKAGE}"))
+            Fix.DATE_SETTINGS -> Intent(Settings.ACTION_DATE_SETTINGS)
+            Fix.RELOGIN -> { showLogin(); return }
+        }
+        if (f == Fix.REBORN_APP) toast("Choose \"Clear cache\" (not \"Clear data\" — that would log you out)")
+        try {
+            startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            // Fire TV hides some settings pages — fall back to the main settings screen
+            try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (ignored: Exception) { toast("Open Settings on your device") }
+        } catch (e: SecurityException) {
+            try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (ignored: Exception) { toast("Open Settings on your device") }
+        }
+    }
+
+    private fun shareReport(r: Report) {
+        val i = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "${Config.BRAND} Doctor report #${r.code}")
+            putExtra(Intent.EXTRA_TEXT, r.supportText)
+        }
+        try {
+            startActivity(Intent.createChooser(i, "Send report"))
+        } catch (e: Exception) {
+            toast("Sharing isn't available on this device — scan the QR code with your phone instead")
+        }
+    }
+
+    // ================================================================ history
+
+    private fun history(): List<String> =
+        (prefs.getString("history", "") ?: "").split("\n").filter { it.isNotBlank() }
+
+    private fun saveHistory(line: String) {
+        val list = (listOf(line) + history()).take(15)
+        prefs.edit().putString("history", list.joinToString("\n")).apply()
+    }
+
+    // ================================================================ helpers
+
+    private fun page(): LinearLayout {
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(cBg)
+            isFillViewport = true
+            isSmoothScrollingEnabled = true
+        }
+        val frame = FrameLayout(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(28), dp(28), dp(28), dp(28))
+        }
+        // Keep things readable on big TVs: limit the column width and centre it
+        val maxW = dp(900)
+        val screenW = resources.displayMetrics.widthPixels
+        frame.addView(col, FrameLayout.LayoutParams(
+            if (screenW > maxW) maxW else ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL))
+        scroll.addView(frame)
+        setContentView(scroll)
+        return col
+    }
+
+    private fun text(s: String, size: Float, colour: Int, bold: Boolean = false) = TextView(this).apply {
+        text = s
+        textSize = size
+        setTextColor(colour)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+        setLineSpacing(0f, 1.15f)
+    }
+
+    private fun button(label: String, primary: Boolean = false, big: Boolean = false, small: Boolean = false, onClick: () -> Unit): Button {
+        val b = Button(this)
+        b.text = label
+        b.isAllCaps = false
+        b.textSize = when { big -> 24f; small -> 15f; else -> 18f }
+        b.setTypeface(b.typeface, Typeface.BOLD)
+        val base = if (primary) cGood else cCard
+        val focus = if (primary) Color.parseColor("#4ADE80") else Color.parseColor("#334155")
+        b.setTextColor(if (primary) Color.parseColor("#04140A") else cText)
+        b.background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), rounded(focus, dp(12)).apply { setStroke(dp(3), Color.WHITE) })
+            addState(intArrayOf(android.R.attr.state_pressed), rounded(focus, dp(12)))
+            addState(intArrayOf(), rounded(base, dp(12)))
+        }
+        val v = if (big) 22 else if (small) 8 else 14
+        b.setPadding(dp(20), dp(v), dp(20), dp(v))
+        b.isFocusable = true
+        b.stateListAnimator = null
+        b.setOnFocusChangeListener { view, has -> view.animate().scaleX(if (has) 1.03f else 1f).scaleY(if (has) 1.03f else 1f).setDuration(120).start() }
+        b.setOnClickListener { onClick() }
+        b.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        return b
+    }
+
+    private fun input(hint: String, password: Boolean) = EditText(this).apply {
+        this.hint = hint
+        textSize = 20f
+        setTextColor(cText)
+        setHintTextColor(cMuted)
+        isSingleLine = true
+        inputType = if (password) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                    else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        imeOptions = if (password) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_NEXT
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), rounded(cCardFocus, dp(12)).apply { setStroke(dp(3), cGood) })
+            addState(intArrayOf(), rounded(cCard, dp(12)))
+        }
+        setPadding(dp(18), dp(16), dp(18), dp(16))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(14) }
+    }
+
+    /** A focusable card so the remote's D-pad can scroll through results. */
+    private fun card() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(20), dp(16), dp(20), dp(16))
+        isFocusable = true
+        background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), rounded(cCardFocus, dp(14)).apply { setStroke(dp(2), cMuted) })
+            addState(intArrayOf(), rounded(cCard, dp(14)))
+        }
+    }
+
+    private fun dot(colour: Int) = View(this).apply {
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(colour) }
+        layoutParams = LinearLayout.LayoutParams(dp(14), dp(14))
+    }
+
+    private fun rounded(colour: Int, radius: Int) = GradientDrawable().apply {
+        setColor(colour)
+        cornerRadius = radius.toFloat()
+    }
+
+    private fun lp(top: Int = 0, bottom: Int = 0) =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(top); bottomMargin = dp(bottom)
+        }
+
+    private fun colourOf(l: Level) = when (l) {
+        Level.GOOD -> cGood
+        Level.WARN -> cWarn
+        Level.BAD -> cBad
+        Level.INFO -> cInfo
+    }
+
+    private fun levelColour(name: String) = try { colourOf(Level.valueOf(name)) } catch (e: Exception) { cMuted }
+
+    private fun blend(a: Int, b: Int, t: Float): Int {
+        fun ch(x: Int, y: Int) = (x * t + y * (1 - t)).toInt()
+        return Color.rgb(ch(Color.red(a), Color.red(b)), ch(Color.green(a), Color.green(b)), ch(Color.blue(a), Color.blue(b)))
+    }
+
+    private fun makeQr(content: String, size: Int): Bitmap? = try {
+        val hints = mapOf(
+            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
+            EncodeHintType.MARGIN to 1,
+            EncodeHintType.CHARACTER_SET to "UTF-8"
+        )
+        val m = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size, hints)
+        val px = IntArray(m.width * m.height)
+        for (y in 0 until m.height) for (x in 0 until m.width) px[y * m.width + x] = if (m.get(x, y)) Color.BLACK else Color.WHITE
+        Bitmap.createBitmap(px, m.width, m.height, Bitmap.Config.RGB_565)
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+}
