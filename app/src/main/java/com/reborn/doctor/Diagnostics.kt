@@ -575,11 +575,23 @@ class Diagnostics(
         val availMb = mi.availMem / (1024 * 1024)
         val totalMb = mi.totalMem / (1024 * 1024)
         facts["RAM"] = "${availMb}MB free of ${totalMb}MB"
-        results += if (mi.lowMemory || availMb < 250) {
-            CheckResult("Memory", Level.WARN, "Memory is nearly full ($availMb MB free).",
-                "Too many apps are running in the background. Restarting the device clears them.")
+        if (mi.lowMemory || availMb < 300) {
+            // Memory is tight: free some up straight away, then report what changed
+            progress("Freeing up memory", 96)
+            val b = Booster.boost(ctx)
+            facts["RAM"] = "${b.beforeMb}MB -> ${b.afterMb}MB free of ${totalMb}MB (boosted, ${b.appsClosed} apps)"
+            val did = "Memory was nearly full (${b.beforeMb} MB free), so we closed background apps" +
+                (if (b.freedMb > 0) " and freed ${b.freedMb} MB. Now ${b.afterMb} MB free." else ".")
+            results += if (b.afterMb >= 300) {
+                CheckResult("Memory", Level.GOOD, did,
+                    "Fixed for now. If it keeps filling up, uninstall apps you don't use.")
+            } else {
+                CheckResult("Memory", Level.WARN, did,
+                    "It's still low. Restart the device (unplug it for 30 seconds) and uninstall apps you don't use.",
+                    listOf(Fix.BOOST, Fix.APP_LIST))
+            }
         } else {
-            CheckResult("Memory", Level.GOOD, "$availMb MB of memory free.")
+            results += CheckResult("Memory", Level.GOOD, "$availMb MB of memory free.")
         }
 
         // Uptime

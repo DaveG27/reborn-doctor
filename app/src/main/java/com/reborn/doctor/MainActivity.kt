@@ -126,6 +126,8 @@ class MainActivity : Activity() {
             }
         }
 
+        col.addView(button("⚡  Boost: free up memory") { runBoost() }, lp(bottom = 12))
+
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(button("Past results") { showHistory() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
         row.addView(button("Change login") { showLogin() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
@@ -135,6 +137,57 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         run.requestFocus()
         if (!updateChecked) checkForUpdate(manual = false)
+    }
+
+    // ================================================================= boost
+
+    private fun runBoost() {
+        if (running) return
+        running = true
+        val back = screen
+        screen = Screen.RUNNING
+        val col = page()
+        col.addView(brandHeader())
+        col.addView(text("Freeing up memory…", 26f, cText, bold = true).apply { setPadding(0, dp(24), 0, dp(16)) })
+        col.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = true
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(cGood)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)))
+        col.addView(text("Closing apps left running in the background.", 17f, cMuted).apply { setPadding(0, dp(14), 0, 0) })
+        Thread {
+            val r = try { Booster.boost(applicationContext) } catch (e: Exception) { null }
+            runOnUiThread {
+                running = false
+                if (isFinishing) return@runOnUiThread
+                if (r == null) { toast("Couldn't free up memory this time."); showHome(); return@runOnUiThread }
+                showBoostResult(r, back)
+            }
+        }.start()
+    }
+
+    private fun showBoostResult(r: Booster.Result, back: Screen) {
+        screen = Screen.HISTORY   // Back returns home
+        val col = page()
+        col.addView(brandHeader())
+        val good = r.afterMb >= 300
+        val banner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(20), dp(24), dp(20))
+            val c = if (good) cGood else cWarn
+            background = rounded(blend(c, cBg, 0.18f), dp(16)).apply { setStroke(dp(2), c) }
+        }
+        banner.addView(text(if (r.freedMb > 0) "Freed ${r.freedMb} MB" else "Background apps closed", 30f, if (good) cGood else cWarn, bold = true))
+        banner.addView(text("Memory free: ${r.beforeMb} MB → ${r.afterMb} MB", 19f, cText).apply { setPadding(0, dp(6), 0, 0) })
+        col.addView(banner, lp(top = 16, bottom = 16))
+        col.addView(text(
+            if (good) "Your device has room to breathe again. Open ${Config.BRAND} and enjoy."
+            else "Memory is still low. Restart the device (unplug it for 30 seconds), and uninstall apps you don't use.",
+            18f, cText).apply { setPadding(0, 0, 0, dp(16)) })
+        val done = button("Done", primary = true) { if (back == Screen.RESULTS && lastReport != null) showResults(lastReport!!) else showHome() }
+        col.addView(done)
+        col.addView(button("Clear ${Config.BRAND}'s cache") { doFix(Fix.REBORN_APP) }, lp(top = 12))
+        col.addView(button("Manage apps") { doFix(Fix.APP_LIST) }, lp(top = 12))
+        done.requestFocus()
     }
 
     // =============================================================== updates
@@ -431,6 +484,7 @@ class MainActivity : Activity() {
             Fix.REBORN_APP -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${Config.REBORN_APP_PACKAGE}"))
             Fix.DATE_SETTINGS -> Intent(Settings.ACTION_DATE_SETTINGS)
             Fix.RELOGIN -> { showLogin(); return }
+            Fix.BOOST -> { runBoost(); return }
         }
         if (f == Fix.REBORN_APP) toast("Choose \"Clear cache\" (not \"Clear data\" — that would log you out)")
         try {

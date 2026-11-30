@@ -4,6 +4,7 @@ enum class Level { GOOD, WARN, BAD, INFO }
 
 /** One-tap fixes the app can open for the customer. */
 enum class Fix(val label: String) {
+    BOOST("Free up memory again"),
     WIFI_SETTINGS("Open Wi-Fi settings"),
     NETWORK_SETTINGS("Open network settings"),
     STORAGE_SETTINGS("Open storage settings"),
