@@ -40,5 +40,6 @@ android {
 }
 
 dependencies {
-    implementation("com.google.zxing:core:3.5.3") // QR code for the support report
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.core:core:1.12.0") // FileProvider, for installing updates // QR code for the support report
 }

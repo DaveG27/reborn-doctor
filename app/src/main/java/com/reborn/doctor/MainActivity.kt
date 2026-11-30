@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -34,12 +35,15 @@ import java.net.URLEncoder
 
 class MainActivity : Activity() {
 
-    private enum class Screen { LOGIN, HOME, RUNNING, RESULTS, HISTORY }
+    private enum class Screen { LOGIN, HOME, RUNNING, RESULTS, HISTORY, UPDATING }
 
     private val prefs by lazy { getSharedPreferences("doctor", Context.MODE_PRIVATE) }
     private var screen = Screen.HOME
     private var running = false
     private var lastReport: Report? = null
+    private var availableUpdate: Updater.Update? = null
+    private var updateChecked = false
+    private var pendingApk: java.io.File? = null
 
     // Colours
     private val cBg = Color.parseColor("#0B0F1A")
@@ -61,7 +65,7 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when (screen) {
             Screen.RESULTS, Screen.HISTORY -> showHome()
-            Screen.RUNNING -> Unit // let it finish
+            Screen.RUNNING, Screen.UPDATING -> Unit // let it finish
             Screen.LOGIN -> if (user().isNotBlank()) showHome() else super.onBackPressed()
             Screen.HOME -> super.onBackPressed()
         }
@@ -104,6 +108,7 @@ class MainActivity : Activity() {
         screen = Screen.HOME
         val col = page()
         col.addView(brandHeader())
+        availableUpdate?.let { col.addView(updateBanner(it), lp(top = 16)) }
         col.addView(text("Buffering? Channels not loading? Run a check-up and we'll find out why — and tell you how to fix it.", 20f, cMuted).apply {
             setPadding(0, dp(8), 0, dp(28))
         })
@@ -125,8 +130,129 @@ class MainActivity : Activity() {
         row.addView(button("Past results") { showHistory() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
         row.addView(button("Change login") { showLogin() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
         col.addView(row)
-        col.addView(text("Signed in as ${user()}", 14f, cMuted).apply { setPadding(0, dp(20), 0, 0) })
+        col.addView(text("Signed in as ${user()}  ·  version ${BuildConfig.VERSION_NAME}", 14f, cMuted).apply { setPadding(0, dp(20), 0, dp(10)) })
+        col.addView(button("Check for updates", small = true) { checkForUpdate(manual = true) }, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         run.requestFocus()
+        if (!updateChecked) checkForUpdate(manual = false)
+    }
+
+    // =============================================================== updates
+
+    private fun checkForUpdate(manual: Boolean) {
+        updateChecked = true
+        if (manual) toast("Checking for updates…")
+        Thread {
+            val u = Updater.check()
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                if (u != null) {
+                    availableUpdate = u
+                    if (screen == Screen.HOME) showHome()
+                } else if (manual) {
+                    toast("You've got the latest version (${BuildConfig.VERSION_NAME})")
+                }
+            }
+        }.start()
+    }
+
+    private fun updateBanner(u: Updater.Update): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            background = rounded(blend(cInfo, cBg, 0.18f), dp(14)).apply { setStroke(dp(2), cInfo) }
+        }
+        box.addView(text("Update available — version ${u.versionName}", 19f, cText, bold = true))
+        if (u.notes.isNotBlank()) box.addView(text(u.notes, 16f, cMuted).apply { setPadding(0, dp(4), 0, 0) })
+        box.addView(button("Update now", primary = true) { startUpdate(u) }, lp(top = 12))
+        return box
+    }
+
+    private fun startUpdate(u: Updater.Update) {
+        screen = Screen.UPDATING
+        val col = page()
+        col.addView(brandHeader())
+        col.addView(text("Downloading version ${u.versionName}…", 24f, cText, bold = true).apply { setPadding(0, dp(24), 0, dp(16)) })
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progressTintList = android.content.res.ColorStateList.valueOf(cInfo)
+        }
+        col.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(14)))
+        val pctText = text("", 16f, cMuted).apply { setPadding(0, dp(10), 0, 0) }
+        col.addView(pctText)
+        Thread {
+            val file = try {
+                Updater.download(applicationContext, u) { pct ->
+                    runOnUiThread {
+                        if (pct >= 0) { bar.isIndeterminate = false; bar.progress = pct; pctText.text = "$pct%" }
+                        else bar.isIndeterminate = true
+                    }
+                }
+            } catch (e: Exception) {
+                null
+            }
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                if (file == null) {
+                    toast("The download didn't finish. Check your connection and try again.")
+                    showHome()
+                } else {
+                    pendingApk = file
+                    installApk(file)
+                }
+            }
+        }.start()
+    }
+
+    private fun installApk(file: java.io.File) {
+        // Android 8+ asks the user to allow this app to install updates, once
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            showAllowInstalls()
+            return
+        }
+        try {
+            val uri = if (Build.VERSION.SDK_INT >= 24)
+                androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", file)
+            else Uri.fromFile(file)
+            val i = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(i)
+            pendingApk = null
+            showHome()
+        } catch (e: Exception) {
+            toast("Couldn't open the installer. Download the update with Downloader instead.")
+            showHome()
+        }
+    }
+
+    private fun showAllowInstalls() {
+        screen = Screen.UPDATING
+        val col = page()
+        col.addView(brandHeader())
+        col.addView(text("One-time permission needed", 24f, cText, bold = true).apply { setPadding(0, dp(24), 0, dp(12)) })
+        col.addView(text("To install updates, allow ${Config.BRAND} Doctor to install apps. Turn it on, then press Back to come here and the update will install.", 18f, cText).apply { setPadding(0, 0, 0, dp(10)) })
+        col.addView(text("On Fire TV: Settings → My Fire TV → Developer options → Install unknown apps → ${Config.BRAND} Doctor → On.", 16f, cMuted).apply { setPadding(0, 0, 0, dp(20)) })
+        val allow = button("Open the setting", primary = true) {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            } catch (e: Exception) {
+                try { startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (ignored: Exception) { toast("Open Settings on your device") }
+            }
+        }
+        col.addView(allow)
+        col.addView(button("Cancel") { pendingApk = null; showHome() }, lp(top = 12))
+        allow.requestFocus()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Back from the "install unknown apps" setting: carry on with the update
+        val apk = pendingApk
+        if (apk != null && screen == Screen.UPDATING && apk.exists()) {
+            if (Build.VERSION.SDK_INT < 26 || packageManager.canRequestPackageInstalls()) installApk(apk)
+        }
     }
 
     private fun startCheck() {

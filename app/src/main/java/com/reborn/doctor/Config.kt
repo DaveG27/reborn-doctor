@@ -38,6 +38,9 @@ object Config {
     /** User-Agent sent to the Reborn server. If the server only allows certain apps, allow this one. */
     const val USER_AGENT = "RebornDoctor/1.0 (Android)"
 
+    /** GitHub repo whose releases the app checks for updates. */
+    const val UPDATE_REPO = "DaveG27/reborn-doctor"
+
     /** Shown in the app and on reports. */
     const val BRAND = "Reborn"
 }

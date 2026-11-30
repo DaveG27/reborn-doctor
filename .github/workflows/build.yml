@@ -45,6 +45,7 @@ jobs:
           name: Reborn Doctor 1.0.${{ github.run_number }}
           body: |
             Free streaming check-up for Reborn customers.
+            What's new: ${{ github.event.head_commit.message || 'Improvements and fixes' }}
             Downloader link: https://github.com/DaveG27/reborn-doctor/releases/latest/download/RebornDoctor.apk
           files: RebornDoctor.apk
           make_latest: true
