@@ -667,14 +667,31 @@ class Diagnostics(
         return (1..6).map { chars.random() }.joinToString("")
     }
 
+    /**
+     * Opens a connection and follows redirects ourselves. Android's built-in redirect handling
+     * won't hop between http and https (or some load-balancer setups), which IPTV servers do all the time.
+     * Returns a connection that has already received its response.
+     */
     private fun open(url: String, connectTimeout: Int, readTimeout: Int, headers: Map<String, String> = emptyMap()): HttpURLConnection {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = connectTimeout
-        c.readTimeout = readTimeout
-        c.instanceFollowRedirects = true
-        c.setRequestProperty("User-Agent", Config.USER_AGENT)
-        headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
-        return c
+        var current = URL(url)
+        var hops = 0
+        while (true) {
+            val c = current.openConnection() as HttpURLConnection
+            c.connectTimeout = connectTimeout
+            c.readTimeout = readTimeout
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("User-Agent", Config.USER_AGENT)
+            headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+            val code = c.responseCode
+            val location = c.getHeaderField("Location")
+            if (code in listOf(301, 302, 303, 307, 308) && !location.isNullOrBlank() && hops < 8) {
+                try { c.disconnect() } catch (ignored: Exception) { }
+                current = URL(current, location)   // handles relative and absolute addresses
+                hops++
+                continue
+            }
+            return c
+        }
     }
 
     /** Returns (http code, body). Code -1 = couldn't connect. */
