@@ -5,13 +5,16 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -32,3 +35,16 @@ jobs:
         with:
           name: RebornDoctor-apk
           path: RebornDoctor.apk
+
+      # Publish a public release so customers get a permanent download link:
+      # https://github.com/DaveG27/reborn-doctor/releases/latest/download/RebornDoctor.apk
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Reborn Doctor 1.0.${{ github.run_number }}
+          body: |
+            Free streaming check-up for Reborn customers.
+            Downloader link: https://github.com/DaveG27/reborn-doctor/releases/latest/download/RebornDoctor.apk
+          files: RebornDoctor.apk
+          make_latest: true

@@ -11,8 +11,8 @@ android {
         applicationId = "com.reborn.doctor"
         minSdk = 22          // older Fire TV sticks (Fire OS 5) included
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+        versionName = "1.0.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
         // Reborn's server comes from the GitHub secret PROVIDER_SERVER, so it's never in the public code
         buildConfigField("String", "PROVIDER_SERVER", "\"${(System.getenv("PROVIDER_SERVER") ?: "").trim()}\"")
     }
