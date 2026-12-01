@@ -30,13 +30,30 @@ object Config {
      * Easiest: keep status.json in a PUBLIC GitHub repo and paste its "raw" link here.
      * Leave blank to switch the feature off.
      */
-    const val STATUS_URL = ""
+    const val STATUS_URL = "https://raw.githubusercontent.com/DaveG27/reborn-doctor/main/status.json"
 
     /** Package name of the Reborn TV app, so "Clear Reborn's cache" opens the right settings page. */
     const val REBORN_APP_PACKAGE = "app.reborn.iptv"
 
     /** User-Agent sent to the Reborn server. If the server only allows certain apps, allow this one. */
     const val USER_AGENT = "RebornDoctor/1.0 (Android)"
+
+    /** Where anonymous check-up results are sent for the patterns dashboard. Blank = off. */
+    const val REPORT_URL = "https://reborn-doctor-reports.vercel.app/api/report"
+
+    /** Optional: a link shown on the "subscription ending" banner. Leave blank to hide the button. */
+    const val RENEW_URL = ""
+
+    // ---- Match-day reminders (all read from Reborn's own TV guide) ----
+    /** Categories to look in. */
+    const val SPORT_CATEGORY_REGEX = "sport"
+    /** The big sports channels whose guide we read. */
+    const val BIG_CHANNEL_REGEX = "sky ?sports? ?(main ?event|premier ?league|football|f1|action|arena|mix)|tnt ?sports? ?[1-4]|premier ?sports? ?[12]|box ?office|dazn ?1"
+    /** A programme must be live... */
+    const val LIVE_REGEX = "\\blive\\b"
+    /** ...and look like a match or big event. */
+    const val MATCH_REGEX = " v | vs\\.? |grand prix|boxing|fight night|\\bufc\\b|final\\b|derby"
+    const val MAX_MATCH_REMINDERS_PER_DAY = 2
 
     /** GitHub repo whose releases the app checks for updates. */
     const val UPDATE_REPO = "DaveG27/reborn-doctor"

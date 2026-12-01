@@ -35,7 +35,7 @@ import java.net.URLEncoder
 
 class MainActivity : Activity() {
 
-    private enum class Screen { LOGIN, HOME, RUNNING, RESULTS, HISTORY, UPDATING }
+    private enum class Screen { LOGIN, HOME, RUNNING, RESULTS, HISTORY, UPDATING, SETTINGS }
 
     private val prefs by lazy { getSharedPreferences("doctor", Context.MODE_PRIVATE) }
     private var screen = Screen.HOME
@@ -58,13 +58,38 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Automation.schedule(this)
+        askForNotifications()
         if (user().isBlank()) showLogin() else showHome()
+        handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    /** A match-day notification opens the app straight into a check-up. */
+    private fun handleIntent(i: Intent?) {
+        if (i?.getBooleanExtra(Automation.EXTRA_AUTO_CHECK, false) == true && user().isNotBlank() && !running) {
+            i.removeExtra(Automation.EXTRA_AUTO_CHECK)
+            startCheck()
+        }
+    }
+
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked_notif", false) &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("asked_notif", true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 7)
+        }
     }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         when (screen) {
-            Screen.RESULTS, Screen.HISTORY -> showHome()
+            Screen.RESULTS, Screen.HISTORY, Screen.SETTINGS -> showHome()
             Screen.RUNNING, Screen.UPDATING -> Unit // let it finish
             Screen.LOGIN -> if (user().isNotBlank()) showHome() else super.onBackPressed()
             Screen.HOME -> super.onBackPressed()
@@ -94,6 +119,7 @@ class MainActivity : Activity() {
                 toast("Please enter both your username and password")
             } else {
                 prefs.edit().putString("user", un).putString("pass", pw).apply()
+                Thread { try { Automation.fetchAccount(applicationContext, un, pw) } catch (ignored: Exception) { } }.start()
                 showHome()
             }
         }
@@ -109,6 +135,9 @@ class MainActivity : Activity() {
         val col = page()
         col.addView(brandHeader())
         availableUpdate?.let { col.addView(updateBanner(it), lp(top = 16)) }
+        serviceStatus?.let { col.addView(statusBanner(it.first, it.second), lp(top = 16)) }
+        expiryBanner()?.let { col.addView(it, lp(top = 16)) }
+        overnightCard()?.let { col.addView(it, lp(top = 16)) }
         col.addView(text("Buffering? Channels not loading? Run a check-up and we'll find out why — and tell you how to fix it.", 20f, cMuted).apply {
             setPadding(0, dp(8), 0, dp(28))
         })
@@ -130,13 +159,130 @@ class MainActivity : Activity() {
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(button("Past results") { showHistory() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
-        row.addView(button("Change login") { showLogin() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
+        row.addView(button("Change login") { showLogin() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8); rightMargin = dp(8) })
+        row.addView(button("Settings") { showSettings() }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp(8) })
         col.addView(row)
         col.addView(text("Signed in as ${user()}  ·  version ${BuildConfig.VERSION_NAME}", 14f, cMuted).apply { setPadding(0, dp(20), 0, dp(10)) })
         col.addView(button("Check for updates", small = true) { checkForUpdate(manual = true) }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         run.requestFocus()
         if (!updateChecked) checkForUpdate(manual = false)
+        if (!statusChecked) checkServiceStatus()
+    }
+
+    // ======================================================== home banners
+
+    private var serviceStatus: Pair<String, String>? = null
+    private var statusChecked = false
+
+    /** Shows the live "known problem" notice on the home screen as soon as the app opens. */
+    private fun checkServiceStatus() {
+        statusChecked = true
+        if (Config.STATUS_URL.isBlank()) return
+        Thread {
+            val (code, body) = Net.get(Config.STATUS_URL + "?t=" + System.currentTimeMillis() / 60000, 6000)
+            val st = try {
+                val j = org.json.JSONObject(body)
+                val level = j.optString("level", "ok")
+                if (code == 200 && level != "ok") level to j.optString("message", "") else null
+            } catch (e: Exception) { null }
+            runOnUiThread {
+                if (isFinishing || st == null) return@runOnUiThread
+                serviceStatus = st
+                if (screen == Screen.HOME) showHome()
+            }
+        }.start()
+    }
+
+    private fun statusBanner(level: String, msg: String): View {
+        val c = if (level == "outage") cBad else cWarn
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            background = rounded(blend(c, cBg, 0.18f), dp(14)).apply { setStroke(dp(2), c) }
+        }
+        box.addView(text(if (level == "outage") "It's not you — we're fixing a problem" else "Heads up", 19f, c, bold = true))
+        box.addView(text(msg, 16f, cText).apply { setPadding(0, dp(4), 0, 0) })
+        return box
+    }
+
+    private fun expiryBanner(): View? {
+        val left = Automation.daysLeft(this) ?: return null
+        if (left > 5) return null
+        val exp = prefs.getLong("exp_date", 0L)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            background = rounded(blend(cWarn, cBg, 0.18f), dp(14)).apply { setStroke(dp(2), cWarn) }
+        }
+        box.addView(text(when {
+            left < 0 -> "Your subscription has ended"
+            left == 0 -> "Your subscription ends today"
+            left == 1 -> "Your subscription ends tomorrow"
+            else -> "Your subscription ends in $left days"
+        }, 19f, cWarn, bold = true))
+        box.addView(text(if (left < 0) "Renew to get your channels back." else "Renew before ${Automation.fmtDate(exp)} to keep watching without a break.",
+            16f, cText).apply { setPadding(0, dp(4), 0, 0) })
+        if (Config.RENEW_URL.isNotBlank()) {
+            box.addView(button("Renew now", primary = true) {
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Config.RENEW_URL))) }
+                catch (e: Exception) { toast("Visit ${Config.RENEW_URL} on your phone to renew") }
+            }, lp(top = 12))
+        }
+        return box
+    }
+
+    /** Results of the overnight check, shown for a day and a half afterwards. */
+    private fun overnightCard(): View? {
+        val time = prefs.getLong("maint_time", 0L)
+        if (System.currentTimeMillis() - time > 36 * 3600_000L) return null
+        val lines = (prefs.getString("maint_findings", "") ?: "").split("\n").filter { it.count { ch -> ch == '|' } >= 2 }
+        if (lines.isEmpty()) return null
+        val card = card().apply { isFocusable = false }
+        val at = java.text.SimpleDateFormat("EEE HH:mm", java.util.Locale.UK).format(java.util.Date(time))
+        card.addView(text("Overnight check ($at)", 19f, cText, bold = true))
+        for (l in lines) {
+            val (lvl, msg, fix) = l.split("|", limit = 3)
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, 0) }
+            row.addView(dot(levelColour(lvl)))
+            row.addView(text(msg, 16f, cText).apply { setPadding(dp(12), 0, 0, 0) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            card.addView(row)
+            val f = try { Fix.valueOf(fix) } catch (e: Exception) { null }
+            if (f != null) card.addView(button(f.label, small = true) { doFix(f) }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { leftMargin = dp(26); topMargin = dp(6) })
+        }
+        return card
+    }
+
+    // ============================================================= settings
+
+    private fun showSettings() {
+        screen = Screen.SETTINGS
+        val col = page()
+        col.addView(text("Settings", 28f, cText, bold = true).apply { setPadding(0, 0, 0, dp(16)) })
+        val items = listOf(
+            Triple(Automation.OPT_EXPIRY, "Renewal reminders", "A reminder 5, 3 and 1 days before your subscription ends."),
+            Triple(Automation.OPT_OVERNIGHT, "Overnight check-up", "A quick check and memory boost while you're asleep. Anything that needs fixing shows here in the morning."),
+            Triple(Automation.OPT_MATCHES, "Match-day reminders", "Before big live games, a reminder to run a quick check so it's smooth at kick-off."),
+            Triple(Automation.OPT_SHARE, "Help improve ${Config.BRAND}", "Share check-up results anonymously (no login details), so we can spot problems with broadband providers or areas.")
+        )
+        var first: View? = null
+        for ((key, title, desc) in items) {
+            val card = card().apply { isFocusable = false }
+            card.addView(text(title, 19f, cText, bold = true))
+            card.addView(text(desc, 15f, cMuted).apply { setPadding(0, dp(4), 0, dp(10)) })
+            val on = Automation.enabled(this, key)
+            val b = button(if (on) "On" else "Off", primary = on, small = true) {
+                prefs.edit().putBoolean(key, !Automation.enabled(this, key)).apply()
+                showSettings()
+            }
+            card.addView(b, LinearLayout.LayoutParams(dp(120), ViewGroup.LayoutParams.WRAP_CONTENT))
+            col.addView(card, lp(bottom = 12))
+            if (first == null) first = b
+        }
+        val back = button("Back") { showHome() }
+        col.addView(back, lp(top = 8))
+        first?.requestFocus()
     }
 
     // ================================================================= boost
@@ -347,6 +493,8 @@ class MainActivity : Activity() {
                     showHome()
                 } else {
                     saveHistory(report.historyLine)
+                    prefs.edit().putLong("last_check_time", System.currentTimeMillis()).apply()
+                    Automation.sendReport(applicationContext, report.upload)
                     lastReport = report
                     showResults(report)
                 }

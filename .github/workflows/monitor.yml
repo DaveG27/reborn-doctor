@@ -1,0 +1,38 @@
+name: Reborn outage monitor
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'     # every 5 minutes (GitHub sometimes runs these a few minutes late)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: monitor
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the Reborn server
+        id: mon
+        env:
+          PROVIDER_SERVER: ${{ secrets.PROVIDER_SERVER }}
+          MONITOR_USER: ${{ secrets.MONITOR_USER }}
+          MONITOR_PASS: ${{ secrets.MONITOR_PASS }}
+        run: python3 scripts/monitor.py
+
+      - name: Publish the new status
+        if: steps.mon.outputs.CHANGED == '1'
+        run: |
+          git config user.name "reborn-monitor"
+          git config user.email "reborn-monitor@users.noreply.github.com"
+          git add status.json
+          git commit -m "Status: ${{ steps.mon.outputs.LEVEL }} (automatic)"
+          git pull --rebase -q
+          git push

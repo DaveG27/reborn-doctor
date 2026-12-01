@@ -31,5 +31,6 @@ data class Report(
     val ourEnd: Boolean,
     val results: List<CheckResult>,
     val supportText: String,
-    val historyLine: String
+    val historyLine: String,
+    val upload: String = ""
 )

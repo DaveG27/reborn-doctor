@@ -55,10 +55,13 @@ class Diagnostics(
     private var serverTimeSec = 0L
     private var ourEnd = false
     private var statusMessage: String? = null
+    private var wifiBand = ""
+    private var isp = ""
 
     fun run(): Report {
         step("Checking for known problems", 3) { checkStatus() }
         step("Checking your connection", 10) { checkConnection() }
+        if (online) step("Checking your connection", 14) { lookUpProvider() }
         if (online) {
             step("Looking up the ${Config.BRAND} server", 20) { checkDns() }
             step("Checking your account", 30) { checkAccount() }
@@ -182,6 +185,7 @@ class Diagnostics(
             rssi >= -72 -> "weak"
             else -> "very weak"
         }
+        wifiBand = band
         facts["Net"] = "Wi-Fi $band ${rssi}dBm ${if (link > 0) "${link}Mbps link" else ""}".trim()
 
         val level: Level
@@ -210,6 +214,15 @@ class Diagnostics(
         val summary = "Wi-Fi signal is $bars ($rssi dBm) on $band" + if (link > 0) ", link speed $link Mbps." else "."
         val fixes = if (level == Level.GOOD) emptyList() else listOf(Fix.WIFI_SETTINGS)
         results += CheckResult("Wi-Fi", level, summary, advice, fixes)
+    }
+
+    /** Broadband provider name, e.g. "Virgin Media Limited" — used for spotting provider-wide problems. */
+    private fun lookUpProvider() {
+        val (code, body) = httpGet("https://ipinfo.io/json", 5000, mapOf("Accept" to "application/json"))
+        if (code != 200) return
+        val org = JSONObject(body).optString("org", "")
+        isp = org.replace(Regex("^AS\\d+\\s+"), "").trim()
+        if (isp.isNotBlank()) facts["Provider"] = isp
     }
 
     // ------------------------------------------------------------------- DNS
@@ -664,7 +677,26 @@ class Diagnostics(
             (if (internetMbps >= 0) "${fmt(internetMbps)} Mbps" else "–") + "|" +
             (if (serverPingMs >= 0) "$serverPingMs ms" else "–")
 
-        return Report(code, now, verdict, headline, sub, ourEnd, all, text, history)
+        // Anonymous summary for the patterns dashboard: no login details, no IP address
+        val net = facts["Net"] ?: ""
+        val upload = JSONObject().apply {
+            put("verdict", verdict.name)
+            put("ourEnd", ourEnd)
+            put("issues", org.json.JSONArray(all.filter { it.level == Level.BAD || it.level == Level.WARN }.map { it.title }.distinct()))
+            put("isp", isp)
+            put("net", when { net == "OFFLINE" -> "Offline"; net.startsWith("Wi-Fi") -> "Wi-Fi"; net.startsWith("Ethernet") -> "Ethernet"; else -> net.take(20) })
+            put("band", wifiBand)
+            put("vpn", onVpn)
+            if (internetMbps >= 0) put("mbps", internetMbps)
+            if (serverPingMs >= 0) put("ping", serverPingMs)
+            put("stream", when { streamStalled -> "stall"; streamOk -> "ok"; else -> "" })
+            val dns = facts["DNS"] ?: ""
+            put("dns", when { dns.startsWith("BLOCKED") -> "blocked"; dns.startsWith("FAILED") -> "failed"; dns.startsWith("OK") -> "ok"; else -> "" })
+            put("model", "${Build.MANUFACTURER} ${Build.MODEL}")
+            put("appVersion", BuildConfig.VERSION_NAME)
+        }.toString()
+
+        return Report(code, now, verdict, headline, sub, ourEnd, all, text, history, upload)
     }
 
     // ---------------------------------------------------------------- helpers

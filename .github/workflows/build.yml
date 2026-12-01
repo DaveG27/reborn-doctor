@@ -3,6 +3,12 @@ name: Build Reborn Doctor APK
 on:
   push:
     branches: [ main ]
+    paths-ignore:
+      - 'status.json'
+      - 'server/**'
+      - 'scripts/**'
+      - '.github/workflows/monitor.yml'
+      - '**.md'
   workflow_dispatch:
 
 permissions:
